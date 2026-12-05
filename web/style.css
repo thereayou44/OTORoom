@@ -402,7 +402,7 @@ input, select { font: inherit; color: inherit; }
     border: 1px solid var(--line-strong);
 }
 
-.tile[hidden] { display: none; }
+.tile[hidden], .tile--off { display: none; }
 
 /* Подпись на плитке */
 .tile__tag {
