@@ -1215,14 +1215,14 @@ input, select { font: inherit; color: inherit; }
 .runbtn:disabled { opacity: .5; }
 .runbtn svg { width: 13px; height: 13px; }
 
-/* Три строки явно: иначе ввод и вывод уходят в неявные auto-строки
-   и вывод сплющивается до полоски. */
-.pane--editor { grid-template-rows: auto minmax(0, 1fr) auto; }
+/* Высота панели запуска — в самой строке сетки: процентная height у элемента
+   в auto-строке вылезала за плитку, и при вводе плитка прокручивалась. */
+.pane--editor { grid-template-rows: auto minmax(0, 1fr) clamp(150px, 34%, 340px); }
 
 .runpanel {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  height: clamp(150px, 34%, 340px);
+  min-height: 0;
   border-top: 1px solid var(--line-strong);
   background: rgba(10, 18, 30, .85);
 }
@@ -1281,6 +1281,7 @@ textarea.runcol__body::placeholder { color: var(--chalk-faint); }
 .runout__body i { color: var(--chalk-faint); font-style: normal; }
 
 @media (max-width: 700px) {
-  .runpanel { grid-template-columns: 1fr; height: clamp(220px, 45%, 380px); }
+  .pane--editor { grid-template-rows: auto minmax(0, 1fr) clamp(220px, 45%, 380px); }
+  .runpanel { grid-template-columns: 1fr; }
   .runcol + .runcol { border-left: 0; border-top: 1px solid var(--line-strong); }
 }
