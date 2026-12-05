@@ -7,6 +7,7 @@
         stage: $('stage'),
         remote: $('remote'), local: $('local'), localScreen: $('localScreen'),
         tileRemote: $('tileRemote'), tileSelf: $('tileSelf'), tileScreen: $('tileScreen'),
+        tileRemoteScreen: $('tileRemoteScreen'), remoteScreenVideo: $('remoteScreenVideo'),
         camOff: $('camOff'), camOffSub: $('camOffSub'), camOffWave: $('camOffWave'),
         sharingTag: $('sharingTag'),
         waiting: $('waiting'), roomName: $('roomName'), roomLink: $('roomLink'),
@@ -78,13 +79,27 @@
         return localStream ? (localStream.getAudioTracks()[0] || null) : null;
     }
 
+    const cameraTrack = () => (localStream ? (localStream.getVideoTracks()[0] || null) : null);
+    const screenTrack = () => (screenStream ? (screenStream.getVideoTracks()[0] || null) : null);
+
+    /* Видео идёт двумя трансиверами: первый — камера, второй — экран. Порядок
+       совпадает у обоих: у инициатора — порядок создания, у отвечающего —
+       порядок m-line из offer. */
+    function videoTransceivers() {
+        if (!pc) return [];
+        return pc.getTransceivers().filter((t) => t.receiver.track && t.receiver.track.kind === 'video');
+    }
+
+    // Собеседник со старой версией (одно видео) — экран подменяет камеру, как раньше.
+    const dualVideo = () => videoTransceivers().length >= 2;
+
     /* Проставляет актуальные треки в отправители. Отправители существуют
        всегда (см. ensurePeer), поэтому смена камера ↔ экран ↔ ничего
        не требует нового offer/answer. */
     async function syncSenders() {
         if (!pc) return;
         const audio = currentAudioTrack();
-        const video = currentVideoTrack();
+        const vids = videoTransceivers();
 
         for (const t of pc.getTransceivers()) {
             const kind = t.receiver.track && t.receiver.track.kind;
@@ -95,7 +110,11 @@
                    и собеседник не получает ни звука, ни видео. Поднимаем явно. */
                 if (t.direction === 'recvonly') t.direction = 'sendrecv';
                 if (kind === 'audio') await t.sender.replaceTrack(audio);
-                else if (kind === 'video') await t.sender.replaceTrack(video);
+                else if (kind === 'video') {
+                    const track = vids.length < 2 ? currentVideoTrack()
+                        : t === vids[1] ? screenTrack() : cameraTrack();
+                    await t.sender.replaceTrack(track);
+                }
             } catch (e) {
                 trace('не удалось подставить трек: ' + e.message, 'warn');
             }
@@ -119,6 +138,7 @@
 
         screenStream = stream;
         const track = stream.getVideoTracks()[0];
+        track.contentHint = 'detail';
         el.localScreen.srcObject = stream;
 
         // Пользователь может остановить показ системной кнопкой браузера,
@@ -171,9 +191,12 @@
     function applyLayout() {
         const mine = isSharing();
         const theirs = remoteScreen && !mine;
+        // Экран собеседника пришёл отдельным видео — показываем его рядом с лицом.
+        const theirsApart = theirs && dualVideo();
         const content = pane === 'editor' ? el.tileEditor : pane === 'board' ? el.tileBoard : null;
 
         el.tileScreen.hidden = !mine;
+        el.tileRemoteScreen.hidden = !theirsApart;
         el.tileEditor.hidden = pane !== 'editor';
         el.tileBoard.hidden = pane !== 'board';
 
@@ -181,9 +204,21 @@
             // Редактор и доска важнее показа экрана: если открыты, занимают главное место.
             el.stage.dataset.layout = 'split';
             content.className = 'tile tile--main';
+            if (theirsApart) {
+                // Две боковые ячейки: экран и лицо собеседника, своя камера прячется.
+                el.tileRemoteScreen.className = 'tile tile--railA';
+                el.tileRemote.className = 'tile tile--railB';
+                el.tileSelf.className = 'tile tile--self tile--off';
+            } else {
+                el.tileRemote.className = 'tile tile--railA';
+                el.tileSelf.className = 'tile tile--self tile--railB';
+            }
+            if (mine) el.tileScreen.hidden = true;
+        } else if (theirsApart) {
+            el.stage.dataset.layout = 'split';
+            el.tileRemoteScreen.className = 'tile tile--main';
             el.tileRemote.className = 'tile tile--railA';
             el.tileSelf.className = 'tile tile--self tile--railB';
-            if (mine) el.tileScreen.hidden = true;
         } else if (mine) {
             el.stage.dataset.layout = 'split';
             el.tileScreen.className = 'tile tile--main';
@@ -199,7 +234,7 @@
             el.tileSelf.className = 'tile tile--self';
         }
 
-        el.sharingTag.hidden = !theirs;
+        el.sharingTag.hidden = !theirs || theirsApart;
     }
 
     /* ---------- меню ---------- */
@@ -767,7 +802,7 @@
     function paintRemoteState() {
         // Во время показа экрана заглушка «камера выключена» не нужна —
         // картинка есть, просто это не лицо.
-        const show = !!pc && !remoteCam && !remoteScreen;
+        const show = !!pc && !remoteCam && (dualVideo() || !remoteScreen);
 
         el.camOff.hidden = !show;
         el.camOff.dataset.silent = String(!remoteMic);
@@ -1326,7 +1361,8 @@
            Инициатор создаёт их сам; отвечающему они появятся из offer. */
         if (initiator) {
             pc.addTransceiver('audio', { direction: 'sendrecv' });
-            pc.addTransceiver('video', { direction: 'sendrecv' });
+            pc.addTransceiver('video', { direction: 'sendrecv' });   // камера
+            pc.addTransceiver('video', { direction: 'sendrecv' });   // экран
             await syncSenders();
         }
 
@@ -1335,8 +1371,18 @@
            e.streams[0] нельзя (в srcObject уезжал undefined: чёрный экран и
            тишина при формально рабочем соединении). Собираем поток сами. */
         const remoteStream = new MediaStream();
+        const remoteScreenStream = new MediaStream();
 
         pc.addEventListener('track', (e) => {
+            const vids = videoTransceivers();
+            if (vids.length >= 2 && e.transceiver === vids[1]) {
+                trace('пришёл поток: экран', 'ok');
+                remoteScreenStream.addTrack(e.track);
+                el.remoteScreenVideo.srcObject = remoteScreenStream;
+                el.remoteScreenVideo.play().catch(() => {});
+                return;
+            }
+
             trace('пришёл поток: ' + e.track.kind, 'ok');
             showWaiting(false);
             if (e.track.kind === 'video') startBlackProbe();
@@ -1397,6 +1443,8 @@
        плавности: на занятии важнее читать код на экране, чем гладкое движение. */
     async function tuneBitrate() {
         if (!pc) return;
+        const vids = videoTransceivers();
+        const screenSender = vids.length >= 2 ? vids[1].sender : null;
         for (const sender of pc.getSenders()) {
             if (!sender.track) continue;
             try {
@@ -1407,10 +1455,15 @@
                 if (!params.encodings || !params.encodings.length) continue;
 
                 if (sender.track.kind === 'video') {
-                    if (isSharing()) {
+                    const isScreen = screenSender ? sender === screenSender : isSharing();
+                    if (isScreen) {
                         // Экран: текст должен читаться, движения почти нет.
                         params.encodings[0].maxBitrate = 3_000_000;
                         params.encodings[0].maxFramerate = 12;
+                    } else if (isSharing()) {
+                        // Камера рядом с экраном: полоса нужнее экрану.
+                        params.encodings[0].maxBitrate = 600_000;
+                        params.encodings[0].maxFramerate = 15;
                     } else {
                         params.encodings[0].maxBitrate = 2_000_000;
                         delete params.encodings[0].maxFramerate;
@@ -1534,6 +1587,7 @@
             trace('соединение закрыто');
         }
         el.remote.srcObject = null;
+        el.remoteScreenVideo.srcObject = null;
     }
 
     /* ---------- какой маршрут выбрало ICE ---------- */
